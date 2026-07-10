@@ -13,6 +13,7 @@
 #include "RPC.h"
 #include "GameLauncher.h"
 #include "AppSettings.h"
+#include "FileIO.h"
 
 static AppSettings settings("wearr", "NineLauncher");
 
@@ -80,8 +81,8 @@ bool GameLauncher::CheckGameRunning()
 
 Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98)
 {
-    const QString localPath = QUrl(gamePath).toLocalFile();
-    const QString localCWD = QUrl(gameCWD).toLocalFile();
+    const QString localPath = FileIO::resolveLocalPath(gamePath);
+    const QString localCWD = FileIO::resolveLocalPath(gameCWD);
 
     // Run LaunchThread in a separate thread
     QThread *thread = new QThread;
@@ -114,9 +115,9 @@ Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString
 
 Q_INVOKABLE bool GameLauncher::launchWithThcrap(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon)
 {
-    const QString localConfigPath = QUrl(configPath).toLocalFile();
-    const QString localPath = QUrl(gamePath).toLocalFile();
-    const QString localCWD = QUrl(gameCWD).toLocalFile();
+    const QString localConfigPath = FileIO::resolveLocalPath(configPath);
+    const QString localPath = FileIO::resolveLocalPath(gamePath);
+    const QString localCWD = FileIO::resolveLocalPath(gameCWD);
 
     QThread *thread = new QThread;
     connect(thread, &QThread::started, [=, this]() {

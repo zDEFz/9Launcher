@@ -2,6 +2,7 @@ import QtCore
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import FileIO 1.0
 import GameLauncher 1.0
 import "main.js" as Core
@@ -9,6 +10,7 @@ import "main.js" as Core
 import MMaterial as MMaterial
 import MMaterial.UI as UI
 import MMaterial.Controls as Controls
+import MMaterial.Controls.Inputs as Inputs
 import MMaterial.Media as Media
 import MMaterial.Controls.Dialogs
 
@@ -25,6 +27,29 @@ Dialog {
     anchors.centerIn: parent
     modal: true
     showXButton: true
+
+    onOpened: pathField.text = control.getInstalledPath()
+
+    function getInstalledPath() {
+        const installedJSON = JSON.parse(fileIO.read(StandardPaths.writableLocation(StandardPaths.AppDataLocation) + "/installed.json"));
+        const gameItemData = installedJSON.installed.filter(game => game.game_id === gameItem.game_id)[0];
+
+        return gameItemData ? fileIO.toLocalFile(gameItemData.path) : "";
+    }
+
+    function setInstalledPath(newPath) {
+        const appDataPath = StandardPaths.writableLocation(StandardPaths.AppDataLocation);
+        const installedJSON = JSON.parse(fileIO.read(appDataPath + "/installed.json"));
+        const gameItemData = installedJSON.installed.filter(game => game.game_id === gameItem.game_id)[0];
+
+        if (gameItemData == null) {
+            console.log(gameItem.game_id + " is not installed but setInstalledPath was called! This is a bug.");
+            return;
+        }
+
+        gameItemData.path = newPath;
+        fileIO.write(appDataPath + "/installed.json", JSON.stringify(installedJSON));
+    }
 
     function launchGame() {
         const installedJSON = JSON.parse(fileIO.read(StandardPaths.writableLocation(StandardPaths.AppDataLocation) + "/installed.json"));
@@ -133,6 +158,36 @@ Dialog {
             Layout.preferredWidth: 150
             Layout.preferredHeight: 150
             fillMode: Image.PreserveAspectFit
+        }
+
+        Inputs.TextField {
+            id: pathField
+            Layout.fillWidth: true
+            placeholderText: qsTr("Path to executable")
+            leftIcon.iconData: Media.Icons.light.folderOpen
+            leftIcon.interactive: true
+            leftIcon.color: UI.Theme.text.secondary.toString()
+            rightIcon.iconData: fileIO.exists(text) ? Media.Icons.light.checkCircle : Media.Icons.light.error
+            rightIcon.color: (fileIO.exists(text) ? UI.Theme.success.main : UI.Theme.error.main).toString()
+            onEditingFinished: {
+                text = text.trim();
+                control.setInstalledPath(fileIO.toLocalFile(text));
+            }
+        }
+
+        Connections {
+            target: pathField.leftIcon
+            function onClicked() { browseDialog.open() }
+        }
+
+        FileDialog {
+            id: browseDialog
+            currentFolder: StandardPaths.standardLocations(StandardPaths.HomeLocation)[0]
+            nameFilters: isPC98 ? ["PC-98 Disk Image (*.hdi)"] : ["Executable (*.exe)"]
+            onAccepted: {
+                pathField.text = fileIO.toLocalFile(browseDialog.currentFile);
+                control.setInstalledPath(pathField.text);
+            }
         }
     }
 

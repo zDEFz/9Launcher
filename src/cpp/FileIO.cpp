@@ -6,8 +6,13 @@
 
 FileIO::FileIO(QObject *parent) : QObject(parent) {}
 
+QString FileIO::resolveLocalPath(const QString &path) {
+    const QString trimmed = path.trimmed();
+    return trimmed.startsWith(QLatin1String("file://")) ? QUrl(trimmed).toLocalFile() : trimmed;
+}
+
 bool FileIO::write(const QString &filePath, const QString &data) {
-    QString localPath = QUrl(filePath).toLocalFile();
+    QString localPath = FileIO::resolveLocalPath(filePath);
     QFile file(localPath);
 
     // Check if directory exists, create it if it doesn't
@@ -29,7 +34,7 @@ bool FileIO::write(const QString &filePath, const QString &data) {
 }
 
 QString FileIO::read(const QString &filePath) {
-    QString localPath = QUrl(filePath).toLocalFile();
+    QString localPath = FileIO::resolveLocalPath(filePath);
     QFile file(localPath);
 
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -45,5 +50,9 @@ QString FileIO::read(const QString &filePath) {
 }
 
 bool FileIO::exists(const QString &path) {
-    return QFile::exists(QUrl(path).toLocalFile());
+    return QFile::exists(FileIO::resolveLocalPath(path));
+}
+
+QString FileIO::toLocalFile(const QString &path) {
+    return FileIO::resolveLocalPath(path);
 }
