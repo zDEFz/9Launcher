@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QVariantMap>
 
 struct GameInfo {
     QString gamePath;
@@ -14,12 +15,12 @@ class GameLauncher : public QObject {
 public:
     explicit GameLauncher(QObject *parent = nullptr);
 
-    Q_INVOKABLE bool launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98);
-    Q_INVOKABLE bool launchWithThcrap(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon);
+    Q_INVOKABLE bool launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98, const QVariantMap &envVars);
+    Q_INVOKABLE bool launchWithThcrap(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars);
 
-    bool LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon);
-    bool LaunchThcrapThread(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon);
-    bool LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon);
+    bool LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars);
+    bool LaunchThcrapThread(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars);
+    bool LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars);
 
     bool CheckGameRunning();
 
@@ -28,7 +29,7 @@ public:
 private:
     const QString GetWinePathFromSettings();
     const QString GetDosboxXPathFromSettings();
-    bool LaunchLinux(const QString &gamePath, const QString &gameCWD);
-    bool Launch_PC98(const QString &gamePath);
-    bool LaunchWindows(const QString &gamePath, const QString &gameCWD);
+    bool LaunchLinux(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars);
+    bool Launch_PC98(const QString &gamePath, const QVariantMap &envVars);
+    bool LaunchWindows(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars);
 };

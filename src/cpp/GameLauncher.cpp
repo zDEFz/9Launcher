@@ -21,10 +21,19 @@ static bool launched = false;
 
 static GameInfo currentGameInfo;
 
+// Starts from the system environment and applies the user's per-game overrides
+// (e.g. QT_QPA_PLATFORM=xcb) on top of it.
+static QProcessEnvironment buildEnvironment(const QVariantMap &envVars) {
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    for (auto it = envVars.constBegin(); it != envVars.constEnd(); ++it) {
+        env.insert(it.key(), it.value().toString());
+    }
+    return env;
+}
 
 GameLauncher::GameLauncher(QObject *parent) : QObject(parent) {}
 
-bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon)
+bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
 {
     RPC rpc = RPC();
     rpc.setRPC("Playing " + gameName.toStdString(), gameIcon.toStdString(), gameName.toStdString());
@@ -35,12 +44,12 @@ bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD,
     currentGameInfo.gameIcon = gameIcon;
 
     #ifdef Q_OS_LINUX
-    bool launch = LaunchLinux(gamePath, gameCWD);
+    bool launch = LaunchLinux(gamePath, gameCWD, envVars);
     rpc.setRPC("In the main menu");
     return launch;
     #endif
     #ifdef Q_OS_WINDOWS
-    bool launch = LaunchWindows(gamePath, gameCWD);
+    bool launch = LaunchWindows(gamePath, gameCWD, envVars);
     rpc.setRPC("In the main menu");
     return launch;
     #endif
@@ -48,7 +57,7 @@ bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD,
     return false;
 }
 
-bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon)
+bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
 {
     RPC rpc = RPC();
     rpc.setRPC("Playing " + gameName.toStdString(), gameIcon.toStdString(), gameName.toStdString());
@@ -59,12 +68,12 @@ bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &game
     currentGameInfo.gameIcon = gameIcon;
 
     #ifdef Q_OS_LINUX
-    bool launch = Launch_PC98(gamePath);
+    bool launch = Launch_PC98(gamePath, envVars);
     rpc.setRPC("In the main menu");
     return launch;
     #endif
     #ifdef Q_OS_WINDOWS
-    bool launch = Launch_PC98(gamePath);
+    bool launch = Launch_PC98(gamePath, envVars);
     #endif
     return false;
 }
@@ -79,7 +88,7 @@ bool GameLauncher::CheckGameRunning()
     return launched;
 }
 
-Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98)
+Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98, const QVariantMap &envVars)
 {
     const QString localPath = FileIO::resolveLocalPath(gamePath);
     const QString localCWD = FileIO::resolveLocalPath(gameCWD);
@@ -95,11 +104,11 @@ Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString
         }
 
         if (isPC98) {
-            if (!LaunchPC98Thread(localPath, gameName, gameIcon)) {
+            if (!LaunchPC98Thread(localPath, gameName, gameIcon, envVars)) {
                 qCritical() << "[9L] Failed to launch game!";
             }
         } else {
-            if (!LaunchThread(localPath, localCWD, gameName, gameIcon))
+            if (!LaunchThread(localPath, localCWD, gameName, gameIcon, envVars))
             {
                 qCritical() << "[9L] Failed to launch game!";
             }
@@ -113,7 +122,7 @@ Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString
     return true;
 }
 
-Q_INVOKABLE bool GameLauncher::launchWithThcrap(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon)
+Q_INVOKABLE bool GameLauncher::launchWithThcrap(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
 {
     const QString localConfigPath = FileIO::resolveLocalPath(configPath);
     const QString localPath = FileIO::resolveLocalPath(gamePath);
@@ -121,7 +130,7 @@ Q_INVOKABLE bool GameLauncher::launchWithThcrap(const QString &configPath, const
 
     QThread *thread = new QThread;
     connect(thread, &QThread::started, [=, this]() {
-        if (!LaunchThcrapThread(localConfigPath, localPath, localCWD, gameName, gameIcon))
+        if (!LaunchThcrapThread(localConfigPath, localPath, localCWD, gameName, gameIcon, envVars))
         {
             qCritical() << "[9L] Failed to launch game with thcrap!";
         }
@@ -134,7 +143,7 @@ Q_INVOKABLE bool GameLauncher::launchWithThcrap(const QString &configPath, const
     return true;
 }
 
-bool GameLauncher::LaunchThcrapThread(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon)
+bool GameLauncher::LaunchThcrapThread(const QString &configPath, const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
 {
     currentGameInfo.gamePath = gamePath;
     currentGameInfo.gameCWD = gameCWD;
@@ -149,8 +158,7 @@ bool GameLauncher::LaunchThcrapThread(const QString &configPath, const QString &
     process.setProgram(thcrapLoaderPath);
     process.setArguments({configPath, gamePath});
     process.setWorkingDirectory(gameCWD);
-
-
+    process.setProcessEnvironment(buildEnvironment(envVars));
 
     process.start();
     if (!process.waitForStarted()) {
@@ -173,12 +181,13 @@ bool GameLauncher::LaunchThcrapThread(const QString &configPath, const QString &
     return true;
 }
 
-bool GameLauncher::LaunchWindows(const QString &gamePath, const QString &gameCWD) {
+bool GameLauncher::LaunchWindows(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars) {
     qInfo() << "Launching Game...";
 
     QProcess process;
     process.setProgram(gamePath);
     process.setWorkingDirectory(gameCWD);
+    process.setProcessEnvironment(buildEnvironment(envVars));
 
     process.start();
 
@@ -217,7 +226,7 @@ const QString GameLauncher::GetDosboxXPathFromSettings() {
     return appData + "/dosbox-x/mingw-build/mingw-sdl2/dosbox-x.exe";
 }
 
-bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD) {
+bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars) {
     qInfo() << "Launching Game...";
 
     QProcess process;
@@ -238,6 +247,9 @@ bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD) 
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("LANG", "ja_JP.UTF-8");
+    for (auto it = envVars.constBegin(); it != envVars.constEnd(); ++it) {
+        env.insert(it.key(), it.value().toString());
+    }
     process.setProcessEnvironment(env);
 
     process.start();
@@ -255,7 +267,7 @@ bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD) 
     return true;
 }
 
-bool GameLauncher::Launch_PC98(const QString &gamePath) {
+bool GameLauncher::Launch_PC98(const QString &gamePath, const QVariantMap &envVars) {
     qInfo() << "Launching game";
 
     QProcess process;
@@ -295,6 +307,7 @@ bool GameLauncher::Launch_PC98(const QString &gamePath) {
 
     process.setArguments(args);
     process.setProcessChannelMode(QProcess::MergedChannels);
+    process.setProcessEnvironment(buildEnvironment(envVars));
     process.start();
     qDebug() << process.program() << args.join(" ");
     if (!process.waitForStarted()) {
