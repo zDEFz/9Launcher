@@ -22,6 +22,9 @@ Dialog {
     property var gameItem: ({})
     property bool isPC98: false
     property var envRows: []
+    property var wineOptions: []
+    property int wineSelectedIndex: 0
+    property bool wineDropdownOpen: false
     property bool advancedOpen: false
 
     title: qsTr("Launch ") + gameItem.en_title
@@ -33,6 +36,31 @@ Dialog {
     onOpened: {
         pathField.text = control.getInstalledPath();
         envRows = control.getEnvVars();
+
+        const winePath = control.getWinePath();
+        wineOptions = control.buildWineOptions();
+        wineField.text = winePath;
+        wineSelectedIndex = control.wineOptionIndexForPath(winePath);
+        wineDropdownOpen = false;
+    }
+
+    // Detected wine/Proton installs, bookended by "use the global default"
+    // and a "Custom Path" entry that falls back to the manual text field.
+    function buildWineOptions() {
+        const detected = gameLauncher.listWineInstallations();
+        const options = [{ name: qsTr("Default (Settings)"), path: "" }];
+        for (let i = 0; i < detected.length; i++) {
+            options.push({ name: detected[i].name, path: detected[i].path });
+        }
+        options.push({ name: qsTr("Custom Path..."), path: null });
+        return options;
+    }
+
+    function wineOptionIndexForPath(path) {
+        for (let i = 0; i < wineOptions.length - 1; i++) {
+            if (wineOptions[i].path === path) return i;
+        }
+        return wineOptions.length - 1;
     }
 
     function getInstalledPath() {
@@ -84,6 +112,27 @@ Dialog {
         fileIO.write(appDataPath + "/installed.json", JSON.stringify(installedJSON));
     }
 
+    function getWinePath() {
+        const installedJSON = JSON.parse(fileIO.read(StandardPaths.writableLocation(StandardPaths.AppDataLocation) + "/installed.json"));
+        const gameItemData = installedJSON.installed.filter(game => game.game_id === gameItem.game_id)[0];
+
+        return gameItemData && gameItemData.winePath ? fileIO.toLocalFile(gameItemData.winePath) : "";
+    }
+
+    function setWinePath(newPath) {
+        const appDataPath = StandardPaths.writableLocation(StandardPaths.AppDataLocation);
+        const installedJSON = JSON.parse(fileIO.read(appDataPath + "/installed.json"));
+        const gameItemData = installedJSON.installed.filter(game => game.game_id === gameItem.game_id)[0];
+
+        if (gameItemData == null) {
+            console.log(gameItem.game_id + " is not installed but setWinePath was called! This is a bug.");
+            return;
+        }
+
+        gameItemData.winePath = newPath;
+        fileIO.write(appDataPath + "/installed.json", JSON.stringify(installedJSON));
+    }
+
     function launchGame() {
         const installedJSON = JSON.parse(fileIO.read(StandardPaths.writableLocation(StandardPaths.AppDataLocation) + "/installed.json"));
         const gameItemData = installedJSON.installed.filter(game => game.game_id === gameItem.game_id)[0];
@@ -96,7 +145,7 @@ Dialog {
         const path = gameItemData.path;
         const cwd = path.substring(0, path.lastIndexOf("/"));
 
-        gameLauncher.launchGame(path, cwd, gameItem.en_title, gameItem.game_id, isPC98, gameItemData.env || {});
+        gameLauncher.launchGame(path, cwd, gameItem.en_title, gameItem.game_id, isPC98, gameItemData.env || {}, gameItemData.winePath || "");
         control.close();
     }
 
@@ -247,6 +296,116 @@ Dialog {
             Layout.fillWidth: true
             spacing: UI.Size.pixel8
             visible: control.advancedOpen
+
+            UI.B2 {
+                text: qsTr("Wine/Proton Version")
+                color: UI.Theme.text.secondary
+            }
+
+            Rectangle {
+                id: wineSelector
+                Layout.fillWidth: true
+                Layout.preferredHeight: 40
+                radius: UI.Size.pixel8
+                color: "transparent"
+                border.color: UI.Theme.action.disabledBackground
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: UI.Size.pixel12
+                    anchors.rightMargin: UI.Size.pixel12
+                    spacing: UI.Size.pixel8
+
+                    UI.B2 {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        color: UI.Theme.text.primary
+                        text: control.wineOptions.length > 0 ? control.wineOptions[control.wineSelectedIndex].name : ""
+                    }
+
+                    Media.Icon {
+                        size: UI.Size.pixel20
+                        iconData: Media.Icons.light.keyboardArrowDown
+                        color: UI.Theme.text.secondary.toString()
+                        rotation: control.wineDropdownOpen ? 180 : 0
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: control.wineDropdownOpen = !control.wineDropdownOpen
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                visible: control.wineDropdownOpen
+
+                Repeater {
+                    model: control.wineOptions
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        color: index === control.wineSelectedIndex ? UI.Theme.action.selected : "transparent"
+
+                        UI.B2 {
+                            anchors.fill: parent
+                            anchors.leftMargin: UI.Size.pixel12
+                            verticalAlignment: Text.AlignVCenter
+                            color: UI.Theme.text.primary
+                            text: modelData.name
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                control.wineSelectedIndex = index;
+                                control.wineDropdownOpen = false;
+
+                                const selected = control.wineOptions[index];
+                                if (selected.path !== null) {
+                                    wineField.text = selected.path;
+                                    control.setWinePath(selected.path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Inputs.TextField {
+                id: wineField
+                Layout.fillWidth: true
+                visible: control.wineSelectedIndex === control.wineOptions.length - 1
+                placeholderText: qsTr("e.g. /home/user/.local/share/proton-chachyos-native/bin/wine")
+                leftIcon.iconData: Media.Icons.light.folderOpen
+                leftIcon.interactive: true
+                leftIcon.color: UI.Theme.text.secondary.toString()
+                rightIcon.iconData: text.trim() === "" ? null : (fileIO.exists(text) ? Media.Icons.light.checkCircle : Media.Icons.light.error)
+                rightIcon.color: (fileIO.exists(text) ? UI.Theme.success.main : UI.Theme.error.main).toString()
+                onEditingFinished: {
+                    text = text.trim();
+                    control.setWinePath(text === "" ? "" : fileIO.toLocalFile(text));
+                }
+            }
+
+            Connections {
+                target: wineField.leftIcon
+                function onClicked() { wineBrowseDialog.open() }
+            }
+
+            FileDialog {
+                id: wineBrowseDialog
+                currentFolder: StandardPaths.standardLocations(StandardPaths.HomeLocation)[0]
+                onAccepted: {
+                    wineField.text = fileIO.toLocalFile(wineBrowseDialog.currentFile);
+                    control.setWinePath(wineField.text);
+                }
+            }
 
             UI.B2 {
                 text: qsTr("Environment Variables")

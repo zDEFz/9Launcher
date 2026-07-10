@@ -5,6 +5,9 @@
 #include <QThread>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QFileInfo>
+#include <QDir>
+#include <QSet>
 #include <qstringview.h>
 #ifdef Q_OS_LINUX
 #include <unistd.h>
@@ -31,9 +34,26 @@ static QProcessEnvironment buildEnvironment(const QVariantMap &envVars) {
     return env;
 }
 
+// Resolves a wine/Proton install directory to its actual wine binary. Covers
+// both the "files/" layout GE-Proton and most community builds use, and the
+// older "dist/" layout some Proton builds still ship.
+static QString resolveWineBinary(const QString &dirPath) {
+    static const QStringList candidates = {
+        "files/bin/wine64", "files/bin/wine",
+        "dist/bin/wine64", "dist/bin/wine",
+    };
+    for (const QString &candidate : candidates) {
+        const QString candidatePath = dirPath + "/" + candidate;
+        if (QFileInfo::exists(candidatePath)) {
+            return candidatePath;
+        }
+    }
+    return QString();
+}
+
 GameLauncher::GameLauncher(QObject *parent) : QObject(parent) {}
 
-bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
+bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars, const QString &winePath)
 {
     RPC rpc = RPC();
     rpc.setRPC("Playing " + gameName.toStdString(), gameIcon.toStdString(), gameName.toStdString());
@@ -44,7 +64,7 @@ bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD,
     currentGameInfo.gameIcon = gameIcon;
 
     #ifdef Q_OS_LINUX
-    bool launch = LaunchLinux(gamePath, gameCWD, envVars);
+    bool launch = LaunchLinux(gamePath, gameCWD, envVars, winePath);
     rpc.setRPC("In the main menu");
     return launch;
     #endif
@@ -57,7 +77,7 @@ bool GameLauncher::LaunchThread(const QString &gamePath, const QString &gameCWD,
     return false;
 }
 
-bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars)
+bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &gameName, const QString &gameIcon, const QVariantMap &envVars, const QString &winePath)
 {
     RPC rpc = RPC();
     rpc.setRPC("Playing " + gameName.toStdString(), gameIcon.toStdString(), gameName.toStdString());
@@ -68,12 +88,12 @@ bool GameLauncher::LaunchPC98Thread(const QString &gamePath, const QString &game
     currentGameInfo.gameIcon = gameIcon;
 
     #ifdef Q_OS_LINUX
-    bool launch = Launch_PC98(gamePath, envVars);
+    bool launch = Launch_PC98(gamePath, envVars, winePath);
     rpc.setRPC("In the main menu");
     return launch;
     #endif
     #ifdef Q_OS_WINDOWS
-    bool launch = Launch_PC98(gamePath, envVars);
+    bool launch = Launch_PC98(gamePath, envVars, winePath);
     #endif
     return false;
 }
@@ -88,10 +108,11 @@ bool GameLauncher::CheckGameRunning()
     return launched;
 }
 
-Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98, const QVariantMap &envVars)
+Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString &gameCWD, const QString &gameName, const QString &gameIcon, const bool &isPC98, const QVariantMap &envVars, const QString &winePath)
 {
     const QString localPath = FileIO::resolveLocalPath(gamePath);
     const QString localCWD = FileIO::resolveLocalPath(gameCWD);
+    const QString localWinePath = FileIO::resolveLocalPath(winePath);
 
     // Run LaunchThread in a separate thread
     QThread *thread = new QThread;
@@ -104,11 +125,11 @@ Q_INVOKABLE bool GameLauncher::launchGame(const QString &gamePath, const QString
         }
 
         if (isPC98) {
-            if (!LaunchPC98Thread(localPath, gameName, gameIcon, envVars)) {
+            if (!LaunchPC98Thread(localPath, gameName, gameIcon, envVars, localWinePath)) {
                 qCritical() << "[9L] Failed to launch game!";
             }
         } else {
-            if (!LaunchThread(localPath, localCWD, gameName, gameIcon, envVars))
+            if (!LaunchThread(localPath, localCWD, gameName, gameIcon, envVars, localWinePath))
             {
                 qCritical() << "[9L] Failed to launch game!";
             }
@@ -205,13 +226,74 @@ bool GameLauncher::LaunchWindows(const QString &gamePath, const QString &gameCWD
     return true;
 };
 
-const QString GameLauncher::GetWinePathFromSettings() {
+const QString GameLauncher::GetWinePathFromSettings(const QString &winePath) {
+    if (!winePath.isEmpty()) {
+        // Accept either the wine binary itself or a Proton install directory
+        // (e.g. a Steam compatibility tool folder).
+        QFileInfo info(winePath);
+        if (info.isDir()) {
+            const QString resolved = resolveWineBinary(info.filePath());
+            if (!resolved.isEmpty()) {
+                return resolved;
+            }
+        }
+        return winePath;
+    }
     QString option = settings.value("wine").toString();
     if (option == "system" || option == "") {
         return "wine";
     }
     QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return appData + "/proton/GE-Proton" + option + "/files/bin/wine";
+}
+
+Q_INVOKABLE QVariantList GameLauncher::listWineInstallations() {
+    QVariantList results;
+
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString home = QDir::homePath();
+
+    // Directories whose immediate subfolders are each a candidate wine/Proton
+    // install. steamapps/common also contains regular (non-Proton) games, so
+    // those are filtered by name below.
+    const QStringList scanDirs = {
+        appData + "/proton",
+        home + "/.steam/root/compatibilitytools.d",
+        home + "/.local/share/Steam/compatibilitytools.d",
+        home + "/.steam/steam/compatibilitytools.d",
+        "/usr/share/steam/compatibilitytools.d",
+        home + "/.steam/steam/steamapps/common",
+        home + "/.local/share/Steam/steamapps/common",
+    };
+
+    QSet<QString> seenPaths;
+    for (const QString &scanDir : scanDirs) {
+        QDir dir(scanDir);
+        if (!dir.exists()) {
+            continue;
+        }
+
+        const bool isSteamCommon = scanDir.endsWith("steamapps/common");
+        const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &entryName : entries) {
+            if (isSteamCommon && !entryName.contains("Proton", Qt::CaseInsensitive)) {
+                continue;
+            }
+
+            const QString resolved = resolveWineBinary(dir.filePath(entryName));
+            if (resolved.isEmpty() || seenPaths.contains(resolved)) {
+                continue;
+            }
+
+            seenPaths.insert(resolved);
+            QVariantMap item;
+            item["name"] = entryName;
+            item["path"] = resolved;
+            results.append(item);
+        }
+    }
+
+    return results;
 }
 
 const QString GameLauncher::GetDosboxXPathFromSettings() {
@@ -226,19 +308,19 @@ const QString GameLauncher::GetDosboxXPathFromSettings() {
     return appData + "/dosbox-x/mingw-build/mingw-sdl2/dosbox-x.exe";
 }
 
-bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars) {
+bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD, const QVariantMap &envVars, const QString &winePath) {
     qInfo() << "Launching Game...";
 
     QProcess process;
-    QString winePath = GetWinePathFromSettings();
+    QString resolvedWinePath = GetWinePathFromSettings(winePath);
     const bool useGamescope = settings.value("gamescope", false).toBool();
     QStringList arguments;
 
     if (useGamescope) {
         process.setProgram("gamescope");
-        arguments << "--" << winePath << gamePath;
+        arguments << "--" << resolvedWinePath << gamePath;
     } else {
-        process.setProgram(winePath);
+        process.setProgram(resolvedWinePath);
         arguments << gamePath;
     }
 
@@ -247,14 +329,23 @@ bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD, 
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("LANG", "ja_JP.UTF-8");
+    // Pin wineserver to the one shipped next to the resolved wine binary, so a
+    // stale/different-version wineserver already running (or one found via
+    // PATH) can't cause a "wine client error: version mismatch".
+    const QString wineserverPath = QFileInfo(resolvedWinePath).absolutePath() + "/wineserver";
+    if (QFileInfo::exists(wineserverPath)) {
+        env.insert("WINESERVER", wineserverPath);
+    }
     for (auto it = envVars.constBegin(); it != envVars.constEnd(); ++it) {
         env.insert(it.key(), it.value().toString());
     }
     process.setProcessEnvironment(env);
+    process.setProcessChannelMode(QProcess::MergedChannels);
 
+    qDebug() << process.program() << arguments.join(" ");
     process.start();
     if (!process.waitForStarted()) {
-        qCritical() << "Failed to start the game process!";
+        qCritical() << "Failed to start the game process!" << process.errorString();
         return false;
     }
 
@@ -262,12 +353,15 @@ bool GameLauncher::LaunchLinux(const QString &gamePath, const QString &gameCWD, 
 
     process.waitForFinished(-1);
 
+    qDebug() << process.readAll();
+    qDebug() << "Exit code:" << process.exitCode();
+
     launched = false;
 
     return true;
 }
 
-bool GameLauncher::Launch_PC98(const QString &gamePath, const QVariantMap &envVars) {
+bool GameLauncher::Launch_PC98(const QString &gamePath, const QVariantMap &envVars, const QString &winePath) {
     qInfo() << "Launching game";
 
     QProcess process;
@@ -293,7 +387,7 @@ bool GameLauncher::Launch_PC98(const QString &gamePath, const QVariantMap &envVa
         args.emplaceFront("run");
     } else {
         if (dosboxXSetting == "wine") {
-            process.setProgram(GetWinePathFromSettings());
+            process.setProgram(GetWinePathFromSettings(winePath));
             args.emplaceFront(GetDosboxXPathFromSettings());
         } else {
             process.setProgram(dosboxPath);
